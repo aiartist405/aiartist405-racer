@@ -1,10 +1,11 @@
 // Coastal city circuit at sunset: track ribbon, kerbs, barriers, lamps, skyline, sea and sky.
 import * as THREE from 'three';
+import { tex, image } from './assets.js';
 
 let seed = 1337;
 const rnd = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
 
-export const SUN_DIR = new THREE.Vector3(-0.55, 0.16, -0.82).normalize();
+export const SUN_DIR = new THREE.Vector3(-0.55, 0.12, -0.82).normalize();
 
 // ---------------------------------------------------------------- sky
 export function makeSky() {
@@ -45,12 +46,7 @@ function canvasTex(w, h, draw, repeat = true) {
   t.anisotropy = 8;
   return t;
 }
-function asphaltTex() {
-  return canvasTex(512, 1024, (g, w, h) => {
-    g.fillStyle = '#3a3b3f'; g.fillRect(0, 0, w, h);
-    const id = g.getImageData(0, 0, w, h); const d = id.data;
-    for (let i = 0; i < d.length; i += 4) { const n = (rnd() - 0.5) * 34; d[i] += n; d[i + 1] += n; d[i + 2] += n + 2; }
-    g.putImageData(id, 0, 0);
+function roadMarkings(g, w, h) {
     // tyre-darkened racing lines
     for (const cx of [0.37, 0.63]) {
       const gr = g.createLinearGradient((cx - 0.08) * w, 0, (cx + 0.08) * w, 0);
@@ -60,8 +56,23 @@ function asphaltTex() {
     g.fillStyle = 'rgba(245,245,240,0.92)';
     g.fillRect(0.025 * w, 0, 0.012 * w, h); g.fillRect(0.963 * w, 0, 0.012 * w, h);
     g.fillStyle = 'rgba(245,245,240,0.85)';
-    for (const lx of [0.333, 0.666]) for (let y = 0; y < h; y += 512) g.fillRect(lx * w - 3, y, 6, 300);
+    for (const lx of [0.333, 0.666]) for (let y = 0; y < h; y += h / 2) g.fillRect(lx * w - w / 170, y, w / 85, h * 0.29);
+}
+function asphaltTex() {
+  const t = canvasTex(1024, 1024, (g, w, h) => {
+    g.fillStyle = '#3a3b3f'; g.fillRect(0, 0, w, h);
+    roadMarkings(g, w, h);
   });
+  image('asphalt_c.jpg').then((im) => {
+    if (!im) return;
+    const c = t.image, g = c.getContext('2d'), w = c.width, h = c.height;
+    g.drawImage(im, 0, 0, w, h);
+    g.globalCompositeOperation = 'multiply'; g.fillStyle = '#6e6f74'; g.fillRect(0, 0, w, h);
+    g.globalCompositeOperation = 'source-over';
+    roadMarkings(g, w, h);
+    t.needsUpdate = true;
+  });
+  return t;
 }
 function kerbTex() {
   return canvasTex(64, 256, (g, w, h) => {
@@ -175,15 +186,15 @@ export function buildWorld(scene, envMap, quality) {
   const group = new THREE.Group(); scene.add(group);
 
   const asphalt = asphaltTex();
-  const road = ribbon(track, -RW, RW, 0.02, 0.02, 18, new THREE.MeshStandardMaterial({ map: asphalt, roughness: 0.82, metalness: 0.05, envMap, envMapIntensity: 0.35 }));
+  const road = ribbon(track, -RW, RW, 0.02, 0.02, 18, new THREE.MeshStandardMaterial({ map: asphalt, normalMap: tex('asphalt_n.jpg', { srgb: false }), normalScale: new THREE.Vector2(0.8, 0.8), roughnessMap: tex('asphalt_r.jpg', { srgb: false }), roughness: 0.95, metalness: 0.05, envMap, envMapIntensity: 0.5 }));
   group.add(road);
   const kerbM = new THREE.MeshStandardMaterial({ map: kerbTex(), roughness: 0.6 });
   group.add(ribbon(track, -RW - 1.4, -RW, 0.06, 0.03, 6, kerbM));
   group.add(ribbon(track, RW, RW + 1.4, 0.03, 0.06, 6, kerbM));
   // run-off and verge
-  const verge = new THREE.MeshStandardMaterial({ color: 0x5c6b3c, roughness: 1 });
-  group.add(ribbon(track, -RW - 3.2, -RW - 1.4, 0.0, 0.06, 10, verge));
-  group.add(ribbon(track, RW + 1.4, RW + 3.2, 0.06, 0.0, 10, verge));
+  const verge = new THREE.MeshStandardMaterial({ map: tex('grass_c.jpg'), normalMap: tex('grass_n.jpg', { srgb: false }), color: 0xc4c8a8, roughness: 1 });
+  group.add(ribbon(track, -RW - 3.2, -RW - 1.4, 0.0, 0.06, 1.8, verge));
+  group.add(ribbon(track, RW + 1.4, RW + 3.2, 0.06, 0.0, 1.8, verge));
   // barriers (both faces), plus skirts down to the ground
   const wallM = new THREE.MeshStandardMaterial({ map: wallTex(), roughness: 0.7, side: THREE.DoubleSide });
   const wallOff = RW + 3.2;
@@ -220,9 +231,10 @@ export function buildWorld(scene, envMap, quality) {
   }
 
   // land + sea
-  const land = new THREE.Mesh(new THREE.CircleGeometry(900, 64), new THREE.MeshStandardMaterial({ color: 0x8a8070, roughness: 1 }));
+  const seaN = tex('water_n.jpg', { srgb: false, repeat: [260, 260] });
+  const land = new THREE.Mesh(new THREE.CircleGeometry(900, 64), new THREE.MeshStandardMaterial({ map: tex('concrete_c.jpg', { repeat: [90, 90] }), color: 0x958e84, roughness: 1 }));
   land.rotation.x = -Math.PI / 2; land.position.set(270, -0.4, 190); group.add(land);
-  const sea = new THREE.Mesh(new THREE.PlaneGeometry(9000, 9000), new THREE.MeshStandardMaterial({ color: 0x1d4a66, roughness: 0.12, metalness: 0.85, envMap, envMapIntensity: 1.1 }));
+  const sea = new THREE.Mesh(new THREE.PlaneGeometry(9000, 9000), new THREE.MeshStandardMaterial({ color: 0x1b3f58, normalMap: seaN, normalScale: new THREE.Vector2(0.45, 0.45), roughness: 0.06, metalness: 0.8, envMap, envMapIntensity: 1.2 }));
   sea.rotation.x = -Math.PI / 2; sea.position.y = -1.2; group.add(sea);
 
   // occupancy grid to keep scenery off the track
@@ -232,11 +244,15 @@ export function buildWorld(scene, envMap, quality) {
   const free = (x, z) => !occ.has(key(x, z));
 
   // buildings
-  const winT = windowTex();
-  const bMat = new THREE.MeshStandardMaterial({ map: winT, emissiveMap: winT, emissive: 0xffffff, emissiveIntensity: 0.55, roughness: 0.6, metalness: 0.3, envMap, envMapIntensity: 0.5 });
+  const ns = { srgb: false };
+  const FAC = [
+    { P: 15, mat: new THREE.MeshStandardMaterial({ map: tex('fa_c.jpg'), normalMap: tex('fa_n.jpg', ns), roughnessMap: tex('fa_r.jpg', ns), roughness: 0.9, metalness: 0.55, envMap, envMapIntensity: 1.0, emissive: 0x2a2018, emissiveIntensity: 0.4 }) },
+    { P: 13, mat: new THREE.MeshStandardMaterial({ map: tex('fb_c.jpg'), normalMap: tex('fb_n.jpg', ns), roughnessMap: tex('fb_r.jpg', ns), roughness: 1, metalness: 0.1, envMap, envMapIntensity: 0.6, emissiveMap: tex('fb_e.jpg'), emissive: 0xffc98a, emissiveIntensity: 0.9 }) },
+    { P: 11, mat: new THREE.MeshStandardMaterial({ map: tex('fc_c.jpg'), normalMap: tex('fc_n.jpg', ns), roughnessMap: tex('fc_r.jpg', ns), roughness: 0.8, metalness: 0.65, envMap, envMapIntensity: 1.1 }) },
+  ];
   const bCount = quality === 'low' ? 160 : 320;
   // buildings merged into one mesh, with window UVs scaled to each building's real size
-  const bPos = [], bUv = [], bNorm = [], bCol = [], bIdx = [];
+  const B = FAC.map(() => ({ pos: [], uv: [], norm: [], col: [], idx: [] }));
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), ps = new THREE.Vector3();
   const nrm = new THREE.Matrix3(), vv = new THREE.Vector3();
   let placed = 0, tries = 0;
@@ -248,33 +264,37 @@ export function buildWorld(scene, envMap, quality) {
     const near = rad < 300;
     const w = 16 + rnd() * 22, d = 16 + rnd() * 22, h = near ? 12 + rnd() * 36 : 30 + rnd() * 110 * (1 - rad / 1100);
     const box = new THREE.BoxGeometry(w, h, d); box.translate(0, h / 2, 0);
-    const uv = box.attributes.uv, P = 9; // ~9 m of facade per texture tile
+    const fi = near ? (rnd() < 0.6 ? 1 : 0) : (rnd() < 0.55 ? 0 : 2), P = FAC[fi].P, Bk = B[fi]; // metres of facade per texture tile
+    const uv = box.attributes.uv;
     const faceDims = [[d, h], [d, h], [0, 0], [0, 0], [w, h], [w, h]];
     for (let f = 0; f < 6; f++) for (let v = 0; v < 4; v++) {
       const i = f * 4 + v, [fw, fh] = faceDims[f];
-      if (!fw) uv.setXY(i, 0.01, 0.01); else uv.setXY(i, uv.getX(i) * fw / P, uv.getY(i) * fh / (P * 2));
+      if (!fw) uv.setXY(i, 0.01, 0.01); else uv.setXY(i, uv.getX(i) * Math.max(1, Math.round(fw / P)), uv.getY(i) * Math.max(1, Math.round(fh / P)));
     }
     q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rnd() * Math.PI);
     m4.compose(ps.set(x, -0.4, z), q, sc.set(1, 1, 1)); nrm.getNormalMatrix(m4);
-    const base = bPos.length / 3, tint = 0.72 + rnd() * 0.35;
+    const base = Bk.pos.length / 3, tint = 0.82 + rnd() * 0.25;
     const p = box.attributes.position, n = box.attributes.normal;
     for (let i = 0; i < p.count; i++) {
-      vv.fromBufferAttribute(p, i).applyMatrix4(m4); bPos.push(vv.x, vv.y, vv.z);
-      vv.fromBufferAttribute(n, i).applyMatrix3(nrm).normalize(); bNorm.push(vv.x, vv.y, vv.z);
-      bUv.push(uv.getX(i), uv.getY(i)); bCol.push(tint, tint * 0.97, tint * 0.94);
+      vv.fromBufferAttribute(p, i).applyMatrix4(m4); Bk.pos.push(vv.x, vv.y, vv.z);
+      vv.fromBufferAttribute(n, i).applyMatrix3(nrm).normalize(); Bk.norm.push(vv.x, vv.y, vv.z);
+      Bk.uv.push(uv.getX(i), uv.getY(i)); Bk.col.push(tint, tint * 0.98, tint * 0.96);
     }
-    box.index.array.forEach((ix) => bIdx.push(base + ix));
+    box.index.array.forEach((ix) => Bk.idx.push(base + ix));
     for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) occ.add(key(x + dx * cell, z + dz * cell));
     placed++;
   }
-  const bGeo = new THREE.BufferGeometry();
-  bGeo.setAttribute('position', new THREE.Float32BufferAttribute(bPos, 3));
-  bGeo.setAttribute('normal', new THREE.Float32BufferAttribute(bNorm, 3));
-  bGeo.setAttribute('uv', new THREE.Float32BufferAttribute(bUv, 2));
-  bGeo.setAttribute('color', new THREE.Float32BufferAttribute(bCol, 3));
-  bGeo.setIndex(bIdx);
-  bMat.vertexColors = true;
-  group.add(new THREE.Mesh(bGeo, bMat));
+  B.forEach((Bk, fi) => {
+    if (!Bk.idx.length) return;
+    const bGeo = new THREE.BufferGeometry();
+    bGeo.setAttribute('position', new THREE.Float32BufferAttribute(Bk.pos, 3));
+    bGeo.setAttribute('normal', new THREE.Float32BufferAttribute(Bk.norm, 3));
+    bGeo.setAttribute('uv', new THREE.Float32BufferAttribute(Bk.uv, 2));
+    bGeo.setAttribute('color', new THREE.Float32BufferAttribute(Bk.col, 3));
+    bGeo.setIndex(Bk.idx);
+    FAC[fi].mat.vertexColors = true;
+    group.add(new THREE.Mesh(bGeo, FAC[fi].mat));
+  });
 
   // palms along the seafront and lamp posts along the track
   const lampM = new THREE.MeshStandardMaterial({ color: 0x777b82, roughness: 0.4, metalness: 0.8, envMap });
@@ -379,14 +399,15 @@ export function buildWorld(scene, envMap, quality) {
   track.ramps.forEach((r) => patch(r.s, r.len, r.half, 0.02, r.h, rampTopM, 0.02, rampEdgeM));
 
   // distant hills
-  const hillM = new THREE.MeshStandardMaterial({ color: 0x5a5470, roughness: 1, flatShading: true });
+  const hillM = new THREE.MeshStandardMaterial({ color: 0x5d6478, roughness: 1, flatShading: true });
   for (let i = 0; i < 26; i++) {
     const a = 1.6 + i / 26 * 3.4, r = 1500 + rnd() * 400;
     const h = 90 + rnd() * 220;
     const hill = new THREE.Mesh(new THREE.ConeGeometry(220 + rnd() * 200, h, 7), hillM);
     hill.position.set(270 + Math.cos(a) * r, h / 2 - 10, 190 + Math.sin(a) * r); group.add(hill);
   }
-  return { track, group };
+  const tick = (t) => { seaN.offset.set(t * 0.004, t * 0.0025); };
+  return { track, group, tick };
 }
 
 // blob shadow texture for cars

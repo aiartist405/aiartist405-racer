@@ -6,6 +6,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildCar, CAR_STYLES, setCarColor } from './car.js';
 import { makeSky, buildWorld, SUN_DIR, blobShadow } from './world.js';
+import { tex, hdr, ready } from './assets.js';
 
 const Q = new URLSearchParams(location.search);
 const SHOT = Q.get('shot');
@@ -38,25 +39,42 @@ const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 60
 
 // ---------------------------------------------------------------- race scene
 const scene = new THREE.Scene();
+// Real sunset sky (Poly Haven "Kloppenheim 06 Pure Sky", CC0) for the background and the reflections.
+// The drawn sky stays as a fallback until the photo loads.
 const sky = makeSky(); scene.add(sky);
 const envScene = new THREE.Scene(); envScene.add(makeSky());
 const skyEnv = pmrem.fromScene(envScene, 0.02, 0.1, 5000).texture;
 scene.environment = skyEnv;
-scene.fog = new THREE.Fog(0xd9a184, 220, 1700);
-scene.add(new THREE.HemisphereLight(0xb9c8f0, 0x6b5a48, 1.0));
-const sun = new THREE.DirectionalLight(0xffcf9e, 2.6); sun.position.copy(SUN_DIR).multiplyScalar(100); scene.add(sun);
-const { track } = buildWorld(scene, skyEnv, cfg.quality);
+scene.fog = new THREE.Fog(0xa59c9c, 260, 1900);
+scene.add(new THREE.HemisphereLight(0xb4c4e6, 0x6b5e50, 0.9));
+const sun = new THREE.DirectionalLight(0xffd2a6, 2.7); sun.position.copy(SUN_DIR).multiplyScalar(100); scene.add(sun);
+const world = buildWorld(scene, skyEnv, cfg.quality);
+const { track } = world;
+{
+  const bg = tex('sky.jpg', { aniso: 1 });
+  bg.mapping = THREE.EquirectangularReflectionMapping; bg.wrapS = bg.wrapT = THREE.ClampToEdgeWrapping;
+  bg.generateMipmaps = false; bg.minFilter = THREE.LinearFilter;
+  ready().then(() => { if (bg.image && bg.image.width) { scene.background = bg; scene.remove(sky); } });
+  const swapEnv = (oldT, newT) => scene.traverse((o) => { const ms = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : []; ms.forEach((m) => { if (m.envMap === oldT) { m.envMap = newT; m.needsUpdate = true; } }); });
+  hdr('sky.hdr').then((h) => {
+    if (!h) return;
+    try { const env = pmrem.fromEquirectangular(h).texture; swapEnv(skyEnv, env); scene.environment = env; h.dispose(); } catch (e) {}
+  });
+}
 
 // ---------------------------------------------------------------- garage scene
 const garage = new THREE.Scene();
 garage.background = new THREE.Color(0x07080b);
 garage.fog = new THREE.Fog(0x07080b, 12, 34);
-garage.environment = pmrem.fromScene(new RoomEnvironment(), 0.03).texture;
+const roomEnv = pmrem.fromScene(new RoomEnvironment(), 0.03).texture;
+garage.environment = roomEnv;
 garage.environmentIntensity = 0.55;
+// photo studio lighting (Poly Haven "Studio Small 09", CC0) for showroom reflections on the paint
+hdr('studio.hdr').then((h) => { if (!h) return; try { garage.environment = pmrem.fromEquirectangular(h).texture; garage.environmentIntensity = 0.75; h.dispose(); } catch (e) {} });
 {
-  const floor = new THREE.Mesh(new THREE.CircleGeometry(40, 64), new THREE.MeshStandardMaterial({ color: 0x0d0e12, roughness: 0.22, metalness: 0.7 }));
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(40, 64), new THREE.MeshStandardMaterial({ color: 0x0d0e12, roughness: 0.22, metalness: 0.7, envMap: roomEnv, envMapIntensity: 0.55 }));
   floor.rotation.x = -Math.PI / 2; garage.add(floor);
-  const table = new THREE.Mesh(new THREE.CylinderGeometry(3.6, 3.7, 0.12, 64), new THREE.MeshStandardMaterial({ color: 0x15171c, roughness: 0.3, metalness: 0.8 }));
+  const table = new THREE.Mesh(new THREE.CylinderGeometry(3.6, 3.7, 0.12, 64), new THREE.MeshStandardMaterial({ color: 0x15171c, roughness: 0.3, metalness: 0.8, envMap: roomEnv, envMapIntensity: 0.55 }));
   table.position.y = 0.06; garage.add(table);
   const ring = new THREE.Mesh(new THREE.TorusGeometry(3.65, 0.035, 8, 96), new THREE.MeshStandardMaterial({ color: 0xffd21f, emissive: 0xffb800, emissiveIntensity: 1.2 }));
   ring.rotation.x = Math.PI / 2; ring.position.y = 0.12; garage.add(ring);
@@ -575,6 +593,7 @@ function update(dt) {
   } else if (state === 'countdown') { updateAudio(me, false, false); }
   else updateAudio(me, false, false);
   if (state !== 'paused') { cars.forEach(place); updateCamera(me, dt, false); updateHUD(dt); }
+  world.tick(race.time || 0);
   draw(scene);
 }
 function loop(now) {
@@ -585,6 +604,7 @@ function loop(now) {
 
 window.__dbg = { startRace: () => startRace(), cars, track, stepPlayer, stepHeight, race, place, updateCamera, draw: () => draw(scene), setState: (s) => { state = s; } };
 // ---------------------------------------------------------------- start
+function start() {
 if (SHOT) {
   window.shotReady = false;
   // deterministic screenshot mode for previews
@@ -621,3 +641,6 @@ if (SHOT) {
   toGarage();
   requestAnimationFrame(loop);
 }
+}
+window.shotReady = false;
+ready().then(start);

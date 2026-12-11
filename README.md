@@ -10,3 +10,4 @@ Original cars and circuit, built with three.js inside a full-screen Android app.
 Download: open the latest run under **Actions** and grab **ApexRush-apk**.
 
 Fonts: Chakra Petch (SIL OFL). 3D engine: three.js (MIT).
+Sky, lighting and textures: free CC0 assets from Poly Haven and ambientCG (see app/src/main/assets/www/tex/CREDITS.txt).

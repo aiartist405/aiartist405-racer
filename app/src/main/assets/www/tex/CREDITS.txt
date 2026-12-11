@@ -1,0 +1,9 @@
+All images in this folder are CC0 (public domain), free to use with no attribution required. Credited anyway:
+
+Sky: "Kloppenheim 06 (Pure Sky)" by Greg Zaal, Poly Haven - polyhaven.com
+Showroom lighting: "Studio Small 09" by Sergej Majboroda, Poly Haven - polyhaven.com
+Road: Asphalt031, ambientCG - ambientcg.com
+Buildings: Facade006, Facade018A, Facade001, ambientCG - ambientcg.com
+Grass: Grass004, ambientCG - ambientcg.com
+Ground: Concrete034, ambientCG - ambientcg.com
+Sea ripples: waternormals.jpg from the three.js examples (MIT licence)
