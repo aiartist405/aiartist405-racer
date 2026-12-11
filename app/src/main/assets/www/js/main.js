@@ -100,7 +100,7 @@ function makeEntity(style, color, isPlayer, i) {
   const obj = buildCar(style, color, null, { darkRims: !isPlayer && i % 2 === 0 });
   scene.add(obj);
   const sh = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 5.4), shadowMat); sh.rotation.x = -Math.PI / 2; scene.add(sh);
-  return { obj, sh, style, isPlayer, name: isPlayer ? 'You' : AI_NAMES[i - 1], prog: 0, x: 0, v: 0, yaw: 0, steer: 0, done: false, time: 0,
+  return { obj, sh, style, isPlayer, name: isPlayer ? 'You' : AI_NAMES[i - 1], prog: 0, x: 0, v: 0, yaw: 0, head: 0, slip: 0, steer: 0, y: 0, vy: 0, air: false, airT: 0, pitch: 0, lastGround: 0, lastSlope: 0, crashT: 0, spin: 0, boostT: 0, ghostT: 0, done: false, time: 0,
     ai: { tx: 0, t: 0, vmax: 0, skill: 0 }, tune: CAR_TUNING[style] };
 }
 function setupRace() {
@@ -119,7 +119,7 @@ function setupRace() {
   cars.forEach((c, i) => {
     const slot = slots[i];
     c.prog = -10 - Math.floor(slot / 2) * 11;
-    c.x = slot % 2 ? 3.6 : -3.6; c.ai.tx = c.x; c.v = 0; c.done = false; c.time = 0; c.yaw = 0;
+    c.x = slot % 2 ? 3.6 : -3.6; c.ai.tx = c.x; c.v = 0; c.done = false; c.time = 0; c.yaw = 0; c.head = 0; c.y = 0; c.air = false; c.crashT = 0; c.spin = 0;
   });
   race.time = 0; race.nitro = 0.35; race.drift = 0; race.driftTotal = 0; race.msgT = 0; race.finished = false;
 }
@@ -237,35 +237,101 @@ const fwd = V3(), rgt = V3(), upv = new THREE.Vector3(0, 1, 0), pos = V3(), m4 =
 
 function maxCurve(s, from, to) { let m = 0; for (let d = from; d <= to; d += 8) m = Math.max(m, Math.abs(track.sample(s + d, tmp.b).k)); return m; }
 
+function groundAt(c) {
+  // height of any ramp under the car (0 on normal road)
+  const L = track.length, s = ((c.prog % L) + L) % L;
+  for (const r of track.ramps) {
+    const d = s - r.s;
+    if (d >= 0 && d <= r.len && Math.abs(c.x) <= r.half + 0.6) return { h: r.h * d / r.len, slope: r.h / r.len, ramp: r, end: d > r.len - 1.2 };
+  }
+  return { h: 0, slope: 0 };
+}
+function onBoost(c) {
+  const L = track.length, s = ((c.prog % L) + L) % L;
+  return track.boosts.some((b) => s - b.s >= 0 && s - b.s <= b.len && Math.abs(c.x) <= b.half + 0.5);
+}
+// vertical movement shared by every car: ramps, jumps and landings
+function stepHeight(c, dt) {
+  const g = groundAt(c);
+  if (c.air) {
+    c.vy -= 24 * dt; c.y += c.vy * dt; c.airT += dt;
+    c.pitch += (-Math.atan2(c.vy, Math.max(c.v, 1)) * 0.7 - c.pitch) * Math.min(1, dt * 4);
+    if (c.y <= g.h) {
+      c.y = g.h; c.air = false; c.pitch = 0;
+      if (c.isPlayer) {
+        race.shake = 0.5;
+        if (c.airT > 0.5) { message('AIR TIME', c.airT.toFixed(2) + ' s', 1.2); race.nitro = Math.min(1, race.nitro + c.airT * 0.25); }
+      }
+    }
+    return;
+  }
+  if (c.lastGround > 0.6 && g.h === 0 && c.v > 18) {
+    // ran off the end of a ramp: launch
+    c.air = true; c.airT = 0; c.vy = c.v * c.lastSlope * 0.95; c.y = c.lastGround;
+  } else {
+    c.y = g.h; c.pitch = g.h > 0 ? -Math.atan(g.slope) : c.pitch * 0.8;
+  }
+  c.lastGround = g.h; c.lastSlope = g.slope;
+}
+
 function stepPlayer(c, dt, input) {
   const t = c.tune;
   const smp = track.sample(c.prog, tmp.a);
-  const steerTarget = input.steer;
-  c.steer += (steerTarget - c.steer) * Math.min(1, dt * 10);
-  const drifting = input.brake && Math.abs(c.steer) > 0.25 && c.v > 25;
+  if (c.crashT > 0) { // wrecked: spin out, then reset on the track
+    c.crashT -= dt; c.v *= 1 - 2.2 * dt; c.spin += dt * 9 * Math.max(0.2, c.crashT / 2);
+    c.prog += c.v * dt; c.yaw = c.head + c.spin;
+    if (c.crashT <= 0) {
+      c.spin = 0; c.head = 0; c.yaw = 0; c.x = clamp(c.x * 0.3, -3, 3); c.v = 26; c.ghostT = 1.5;
+      message('BACK ON TRACK', '', 1.2);
+    }
+    c.nitroOn = false; c.drifting = false;
+    return;
+  }
+  c.steer += (input.steer - c.steer) * Math.min(1, dt * 10);
+  const drifting = input.brake && Math.abs(c.steer) > 0.25 && c.v > 25 && !c.air;
+  if (onBoost(c)) { if (c.boostT <= 0) message('SPEED BOOST', '', 1); c.boostT = 1.6; }
+  c.boostT = Math.max(0, (c.boostT || 0) - dt);
   const nitroOn = input.nitro && race.nitro > 0.02 && state === 'race';
-  const vmax = t.vmax + (nitroOn ? 20 : 0);
-  let acc = t.acc * (1 - c.v / vmax) + (nitroOn ? 16 : 0);
+  const boosting = nitroOn || c.boostT > 0;
+  const vmax = t.vmax + (nitroOn ? 20 : 0) + (c.boostT > 0 ? 16 : 0);
+  let acc = t.acc * (1 - c.v / vmax) + (nitroOn ? 16 : 0) + (c.boostT > 0 ? 24 : 0);
   if (input.brake && !drifting) acc = -26;
   if (drifting) acc = Math.min(acc, -3.5);
   if (c.v > vmax) acc = -8;
+  if (c.air) acc = Math.min(acc, 0) * 0.2;
   c.v = Math.max(0, c.v + acc * dt);
   if (nitroOn) race.nitro = Math.max(0, race.nitro - 0.26 * dt);
-  const rate = (4.5 + c.v * 0.17) * t.grip * (drifting ? 1.35 : 1);
-  c.x += c.steer * rate * dt;
-  c.x -= smp.k * c.v * c.v * 0.15 * dt * (drifting ? 0.75 : 1);
+
+  // Real heading physics: the car keeps going straight unless you steer.
+  // head = angle between the car and the road; the road bending away changes it.
+  const turnMax = Math.min(1.75, 0.5 + c.v * 0.022) * t.grip * (drifting ? 1.3 : 1) * (c.air ? 0.6 : 1);
+  c.head += (c.steer * turnMax - smp.kr * c.v) * dt;
+  c.head = clamp(c.head, -1.1, 1.1);
+  c.x += c.v * Math.sin(c.head) * dt;
+  c.prog += c.v * Math.cos(c.head) * dt;
+
   const lim = track.RW + 1.1;
   if (Math.abs(c.x) > lim) {
-    c.x = Math.sign(c.x) * lim; c.v *= 1 - 1.6 * dt; race.shake = 0.6;
-    if (c.v > 20) message('WALL!', '', 0.6);
+    const into = Math.sign(c.x) === Math.sign(Math.sin(c.head));
+    const impact = into ? c.v * Math.abs(Math.sin(c.head)) : 0;
+    c.x = Math.sign(c.x) * lim;
+    if (impact > 13 && !(c.ghostT > 0)) {
+      c.crashT = 2.0; c.spin = 0; race.shake = 1.2; c.v *= 0.55;
+      banner('WRECKED!', 1.6); message('', '', 0.01);
+    } else {
+      if (into) c.head *= -0.25;
+      c.v *= 1 - (0.08 + impact * 0.012); race.shake = Math.max(race.shake, 0.5);
+      if (impact > 4) message('WALL HIT', '', 0.6);
+    }
   }
-  const yawT = drifting ? c.steer * 0.5 : c.steer * 0.13;
-  c.yaw += (yawT - c.yaw) * Math.min(1, dt * (drifting ? 5 : 8));
-  c.prog += c.v * dt * Math.cos(c.yaw * 0.6);
+  c.ghostT = Math.max(0, (c.ghostT || 0) - dt);
+  const slip = drifting ? c.steer * 0.38 : c.steer * 0.05;
+  c.slip = (c.slip || 0) + (slip - (c.slip || 0)) * Math.min(1, dt * (drifting ? 5 : 8));
+  c.yaw = c.head + c.slip;
   if (drifting) { race.drift += c.v * dt; race.driftTotal += c.v * dt; race.nitro = Math.min(1, race.nitro + 0.3 * dt); message('METERS DRIFTED', race.drift.toFixed(2) + ' m', 0.5); }
   else if (race.drift > 0) { race.drift = 0; }
   race.nitro = Math.min(1, race.nitro + 0.012 * dt);
-  c.nitroOn = nitroOn; c.drifting = drifting;
+  c.nitroOn = boosting; c.drifting = drifting;
 }
 
 function stepAI(c, dt, me) {
@@ -274,7 +340,11 @@ function stepAI(c, dt, me) {
   let vt = Math.min(c.ai.vmax, Math.sqrt(30 / Math.max(kk, 1e-4)));
   const gap = c.prog - me.prog;
   vt *= gap > 60 ? 0.94 : gap < -80 ? 1.08 : 1; // light rubber-banding
-  c.v += clamp(vt - c.v, -20 * dt, 14 * dt);
+  if (onBoost(c)) c.boostT = 1.4;
+  c.boostT = Math.max(0, (c.boostT || 0) - dt);
+  if (c.boostT > 0) vt += 14;
+  c.v += clamp(vt - c.v, -20 * dt, (c.boostT > 0 ? 24 : 14) * dt);
+  c.nitroOn = c.boostT > 0;
   c.ai.t -= dt;
   if (c.ai.t <= 0) { c.ai.t = 2.5 + Math.random() * 4; c.ai.tx = (Math.random() * 2 - 1) * 6; }
   for (const o of cars) {
@@ -296,6 +366,7 @@ function collide() {
   for (let i = 0; i < cars.length; i++) for (let j = i + 1; j < cars.length; j++) {
     const a = cars[i], b = cars[j];
     const ds = b.prog - a.prog, dx = b.x - a.x;
+    if (a.air || b.air || a.crashT > 0 || b.crashT > 0 || a.ghostT > 0 || b.ghostT > 0) continue;
     if (Math.abs(ds) < 4.5 && Math.abs(dx) < 2.05) {
       const push = (2.05 - Math.abs(dx)) * 0.5 * (dx >= 0 ? 1 : -1);
       a.x -= push; b.x += push;
@@ -314,9 +385,11 @@ function place(c) {
   const yAxis = V3().crossVectors(fwd, xAxis).normalize();
   m4.makeBasis(xAxis, yAxis, fwd);
   c.obj.quaternion.setFromRotationMatrix(m4);
-  qb.setFromAxisAngle(new THREE.Vector3(0, 0, 1), -c.steer * 0.035 * Math.min(1, c.v / 40));
+  qb.setFromAxisAngle(new THREE.Vector3(0, 0, 1), -c.steer * 0.035 * Math.min(1, c.v / 40) + (c.crashT > 0 ? Math.sin(c.spin * 0.7) * 0.25 : 0));
   c.obj.quaternion.multiply(qb);
-  c.obj.position.copy(pos);
+  if (c.pitch) { qb.setFromAxisAngle(new THREE.Vector3(1, 0, 0), c.pitch); c.obj.quaternion.multiply(qb); }
+  c.obj.position.copy(pos); c.obj.position.y += c.y;
+  c.obj.visible = !(c.ghostT > 0) || (Math.floor(performance.now() / 90) % 2 === 0);
   c.sh.position.set(pos.x, pos.y + 0.03, pos.z);
   c.sh.rotation.z = -Math.atan2(fwd.x, fwd.z) + Math.PI;
   const ud = c.obj.userData;
@@ -337,8 +410,8 @@ function updateCamera(c, dt, snap) {
   const wd = 6.2 + c.v * 0.014 + (c.nitroOn ? 1.1 : 0);
   camDist += (wd - camDist) * (snap ? 1 : 1 - Math.exp(-dt * 3));
   const carP = V3().copy(smp.p).addScaledVector(smp.r, c.x);
-  camera.position.copy(carP).addScaledVector(camDir, -camDist); camera.position.y += 2.1;
-  camLook.copy(carP).addScaledVector(camDir, 7); camLook.y += 1.0;
+  camera.position.copy(carP).addScaledVector(camDir, -camDist); camera.position.y += 2.1 + c.y * 0.7;
+  camLook.copy(carP).addScaledVector(camDir, 7); camLook.y += 1.0 + c.y * 0.8;
   if (race.shake > 0) { camera.position.x += (Math.random() - 0.5) * race.shake * 0.25; camera.position.y += (Math.random() - 0.5) * race.shake * 0.2; race.shake = Math.max(0, race.shake - dt * 2); }
   camera.lookAt(camLook);
   camera.rotateZ(-c.steer * 0.025);
@@ -491,6 +564,7 @@ function update(dt) {
     const lapBefore = Math.floor(me.prog / track.length);
     stepPlayer(me, dt, input);
     for (let i = 1; i < cars.length; i++) if (!cars[i].done) stepAI(cars[i], dt, me); else cars[i].prog += cars[i].v * dt * 0.6;
+    cars.forEach((c) => stepHeight(c, dt));
     collide();
     const lapNow = Math.floor(me.prog / track.length);
     if (lapNow > lapBefore && lapNow === LAPS - 1) banner('FINAL LAP');
@@ -509,6 +583,7 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 
+window.__dbg = { startRace: () => startRace(), cars, track, stepPlayer, stepHeight, race, place, updateCamera, draw: () => draw(scene), setState: (s) => { state = s; } };
 // ---------------------------------------------------------------- start
 if (SHOT) {
   window.shotReady = false;
@@ -527,12 +602,13 @@ if (SHOT) {
     race.nitro = 0.8;
     for (let f = 0; f < 150; f++) {
       const smp = track.sample(me.prog, {});
-      const rate = (4.5 + me.v * 0.17);
-      let steer = clamp((smp.k * me.v * me.v * 0.15) / rate + (0 - me.x) * 0.15, -1, 1);
+      const turnMax = Math.min(1.75, 0.5 + me.v * 0.022) * me.tune.grip;
+      let steer = clamp((smp.kr * me.v) / turnMax - me.head * 2.2 - me.x * 0.04, -1, 1);
       const inputs = { steer: drift && f > 110 ? clamp(steer * 1.6 + 0.35, -1, 1) : steer, brake: drift && f > 110, nitro: nitro && f > 100 };
       race.time += 1 / 60;
       stepPlayer(me, 1 / 60, inputs);
       for (let i = 1; i < cars.length; i++) stepAI(cars[i], 1 / 60, me);
+      cars.forEach((c) => stepHeight(c, 1 / 60));
       collide();
       cars.forEach(place); updateCamera(me, 1 / 60, f === 0); updateHUD(1 / 60);
     }

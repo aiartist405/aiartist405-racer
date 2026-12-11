@@ -121,6 +121,12 @@ export function makeTrack() {
     const cross = a.x * b.z - a.z * b.x;
     curv[i] = -cross / (6 * (length / N));
   }
+  // kr: how fast the road bends towards its right-hand side (rad per metre)
+  const kr = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const a = tan[(i - 3 + N) % N], b = tan[(i + 3) % N], r = right[i];
+    kr[i] = ((b.x - a.x) * r.x + (b.z - a.z) * r.z) / (6 * (length / N));
+  }
   const RW = 9;
   const step = length / N;
   const sample = (s, out = {}) => {
@@ -130,9 +136,17 @@ export function makeTrack() {
     out.t = (out.t || new THREE.Vector3()).lerpVectors(tan[i], tan[j], k).normalize();
     out.r = (out.r || new THREE.Vector3()).lerpVectors(right[i], right[j], k).normalize();
     out.k = curv[i] * (1 - k) + curv[j] * k;
+    out.kr = kr[i] * (1 - k) + kr[j] * k;
     return out;
   };
-  return { curve, length, N, pts, tan, right, curv, RW, sample, step };
+    // ramps go on the straightest stretches, each with a boost pad just before it
+  const ramps = [], boosts = [];
+  // hand-placed on the two straightest stretches: the seafront and the back straight
+  for (const s of [230, 1300]) {
+    ramps.push({ s, len: 14, half: 4.5, h: 1.9 });
+    boosts.push({ s: s - 48, len: 22, half: 4.5 });
+  }
+  return { curve, length, N, pts, tan, right, curv, kr, RW, sample, step, ramps, boosts };
 }
 
 function ribbon(track, offA, offB, yA, yB, vScale, mat, closeLoop = true) {
@@ -321,6 +335,48 @@ export function buildWorld(scene, envMap, quality) {
   const line = new THREE.Mesh(new THREE.PlaneGeometry(RW * 2, 1.2), new THREE.MeshStandardMaterial({ map: checkerTex(), roughness: 0.7 }));
   line.material.map.repeat.set(9, 1); line.rotation.x = -Math.PI / 2; line.rotation.z = -Math.atan2(s0.t.x, s0.t.z);
   line.position.set(s0.p.x, s0.p.y + 0.04, s0.p.z); group.add(line);
+
+  // boost pads and ramps
+  const chevTex = canvasTex(128, 256, (g, cw, ch) => {
+    g.fillStyle = '#062a3a'; g.fillRect(0, 0, cw, ch);
+    g.strokeStyle = '#5fe1ff'; g.lineWidth = 18; g.lineJoin = 'miter';
+    for (let y = 40; y < ch; y += 90) { g.beginPath(); g.moveTo(14, y + 40); g.lineTo(cw / 2, y); g.lineTo(cw - 14, y + 40); g.stroke(); }
+  });
+  const boostM = new THREE.MeshStandardMaterial({ map: chevTex, emissiveMap: chevTex, emissive: 0xffffff, emissiveIntensity: 1.6, roughness: 0.4 });
+  const rampTex = canvasTex(256, 64, (g, cw, ch) => {
+    for (let x = -ch; x < cw + ch; x += 40) { g.fillStyle = (x / 40) % 2 ? '#111' : '#ffcc00'; g.beginPath(); g.moveTo(x, 0); g.lineTo(x + 20, 0); g.lineTo(x + 20 - ch, ch); g.lineTo(x - ch, ch); g.fill(); }
+  });
+  const rampTopTex = rampTex.clone(); rampTopTex.needsUpdate = true; rampTopTex.repeat.set(2, 3); rampTopTex.wrapS = rampTopTex.wrapT = THREE.RepeatWrapping;
+  const rampTopM = new THREE.MeshStandardMaterial({ map: rampTopTex, roughness: 0.55, metalness: 0.2 });
+  const rampEdgeM = new THREE.MeshStandardMaterial({ map: rampTex, roughness: 0.5 });
+  const patch = (s0, len, half, h0, h1, mat, lift, sideMat) => {
+    const segs = 10, pos = [], uv = [], idx = [], o = {};
+    for (let i = 0; i <= segs; i++) {
+      const s = s0 + len * i / segs; track.sample(s, o);
+      const h = h0 + (h1 - h0) * i / segs + lift;
+      for (const sx of [-half, half]) pos.push(o.p.x + o.r.x * sx, o.p.y + h, o.p.z + o.r.z * sx);
+      uv.push(0, i / segs, 1, i / segs);
+    }
+    for (let i = 0; i < segs; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setIndex(idx); g.computeVertexNormals();
+    const m = new THREE.Mesh(g, mat); m.material.side = THREE.DoubleSide; group.add(m);
+    if (sideMat) { // side walls and the vertical back face
+      for (const sx of [-half, half]) {
+        const sp = [], si = [];
+        for (let i = 0; i <= segs; i++) { const s = s0 + len * i / segs; track.sample(s, o); const h = h0 + (h1 - h0) * i / segs + lift; sp.push(o.p.x + o.r.x * sx, o.p.y + 0.02, o.p.z + o.r.z * sx, o.p.x + o.r.x * sx, o.p.y + h, o.p.z + o.r.z * sx); }
+        for (let i = 0; i < segs; i++) { const a = i * 2; si.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+        const sg = new THREE.BufferGeometry(); sg.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3)); sg.setIndex(si); sg.computeVertexNormals();
+        group.add(new THREE.Mesh(sg, new THREE.MeshStandardMaterial({ color: 0x2a2c31, roughness: 0.8, side: THREE.DoubleSide })));
+      }
+      track.sample(s0 + len, o);
+      const back = new THREE.Mesh(new THREE.PlaneGeometry(half * 2, h1), sideMat);
+      back.position.set(o.p.x, o.p.y + h1 / 2, o.p.z); back.rotation.y = Math.atan2(o.t.x, o.t.z) + Math.PI; group.add(back);
+    }
+  };
+  track.boosts.forEach((b) => patch(b.s, b.len, b.half, 0, 0, boostM, 0.045, null));
+  track.ramps.forEach((r) => patch(r.s, r.len, r.half, 0.02, r.h, rampTopM, 0.02, rampEdgeM));
 
   // distant hills
   const hillM = new THREE.MeshStandardMaterial({ color: 0x5a5470, roughness: 1, flatShading: true });
