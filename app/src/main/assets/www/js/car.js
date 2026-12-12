@@ -1,5 +1,6 @@
 // Procedural supercar: an original design built from lofted cross-sections. No licensed car shapes or badges.
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const sstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -9,7 +10,45 @@ export const CAR_STYLES = {
   vortex: { name: 'Vortex GT', len: 4.6, hw: 1.0, roof: 1.13, nose: 0.46, deck: 0.88, wing: true, cabinBack: 0.74, desc: 'Balanced all-rounder' },
   striker: { name: 'Striker R', len: 4.4, hw: 0.98, roof: 1.08, nose: 0.42, deck: 0.84, wing: false, cabinBack: 0.70, desc: 'Light and agile' },
   monarch: { name: 'Monarch V12', len: 4.9, hw: 1.03, roof: 1.16, nose: 0.5, deck: 0.93, wing: true, cabinBack: 0.66, desc: 'Highest top speed' },
+  // 3D model made in Tripo (test). Paint colour is baked into the model, so the swatches don't change it.
+  viper3d: { name: 'Viper 3D (test)', len: 4.4, model: 'cars/green.glb', desc: 'Tripo test model' },
 };
+
+// ---- cars loaded from .glb model files (made in Tripo) ----
+const gltfCache = {};
+function loadModel(url) {
+  if (!gltfCache[url]) gltfCache[url] = new GLTFLoader().loadAsync(url).then((g) => g.scene).catch((e) => { console.warn('car model failed', url, e); return null; });
+  return gltfCache[url];
+}
+export function preloadModels() { return Promise.all(Object.values(CAR_STYLES).filter((s) => s.model).map((s) => loadModel(s.model))); }
+
+function buildModelCar(st) {
+  const car = new THREE.Group();
+  const holder = new THREE.Group(); car.add(holder);
+  loadModel(st.model).then((scene) => {
+    if (!scene) return;
+    const m = scene.clone(true);
+    // scale so the car is st.len long, sit it on the ground, centre it
+    const box = new THREE.Box3().setFromObject(m);
+    const size = box.getSize(new THREE.Vector3());
+    const s = st.len / Math.max(size.z, size.x);
+    m.scale.setScalar(s);
+    const c = box.getCenter(new THREE.Vector3());
+    m.position.set(-c.x * s, -box.min.y * s, -c.z * s);
+    m.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; if (o.material) o.material.envMapIntensity = 1.2; } });
+    holder.add(m);
+  });
+  // nitro flames behind the car
+  const flameMat = new THREE.MeshBasicMaterial({ color: 0x66ccff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+  const flames = [];
+  for (const sx of [-0.25, 0.25]) {
+    const fl = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.7, 10, 1, true), flameMat.clone());
+    fl.rotation.x = -Math.PI / 2; fl.position.set(sx, 0.35, -st.len / 2 - 0.4); car.add(fl); flames.push(fl);
+  }
+  // wheels are part of the model, so there's nothing to spin; paint is a stand-in so colour picks do nothing
+  car.userData = { wheels: [], flames, paint: new THREE.MeshBasicMaterial(), style: st, length: st.len };
+  return car;
+}
 
 function superPt(theta, n) {
   const c = Math.cos(theta), s = Math.sin(theta);
@@ -106,6 +145,7 @@ function wheel(m, r, width, dark) {
 
 export function buildCar(styleKey, color, envMap, opts = {}) {
   const st = CAR_STYLES[styleKey] || CAR_STYLES.vortex;
+  if (st.model) return buildModelCar(st);
   const m = mats(envMap);
   const paint = new THREE.MeshPhysicalMaterial({ color, metalness: 0.45, roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.04, envMapIntensity: 1.25 });
   const car = new THREE.Group();

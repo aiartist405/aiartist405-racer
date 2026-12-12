@@ -4,7 +4,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { buildCar, CAR_STYLES, setCarColor } from './car.js';
+import { buildCar, CAR_STYLES, setCarColor, preloadModels } from './car.js';
+preloadModels();
 import { makeSky, buildWorld, SUN_DIR, blobShadow } from './world.js';
 import { tex, hdr, ready } from './assets.js';
 
@@ -15,8 +16,9 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const LAPS = 2;
 const COLORS = ['#c8102e', '#f2b705', '#0f62fe', '#f4f4f4', '#151515', '#2e8b57', '#ff6a13', '#7a2cc8'];
 const STYLES = Object.keys(CAR_STYLES);
-const CAR_STATS = { vortex: [0.78, 0.8, 0.75, 0.7], striker: [0.7, 0.92, 0.9, 0.65], monarch: [0.95, 0.68, 0.62, 0.8] };
-const CAR_TUNING = { vortex: { vmax: 74, acc: 19, grip: 1 }, striker: { vmax: 71, acc: 22, grip: 1.12 }, monarch: { vmax: 78, acc: 17, grip: 0.92 } };
+const AI_STYLES = STYLES.filter((k) => !CAR_STYLES[k].model); // rivals stay on the built-in cars
+const CAR_STATS = { vortex: [0.78, 0.8, 0.75, 0.7], striker: [0.7, 0.92, 0.9, 0.65], monarch: [0.95, 0.68, 0.62, 0.8], viper3d: [0.85, 0.82, 0.8, 0.75] };
+const CAR_TUNING = { vortex: { vmax: 74, acc: 19, grip: 1 }, striker: { vmax: 71, acc: 22, grip: 1.12 }, monarch: { vmax: 78, acc: 17, grip: 0.92 }, viper3d: { vmax: 76, acc: 19, grip: 1.02 } };
 
 const store = {
   get() { try { return Object.assign({ quality: 'medium', steer: 'tilt', sens: 1, car: 'vortex', color: 0, best: null }, JSON.parse(localStorage.getItem('apex') || '{}')); } catch (e) { return { quality: 'medium', steer: 'tilt', sens: 1, car: 'vortex', color: 0 }; } },
@@ -128,7 +130,7 @@ function setupRace() {
   cars.push(me);
   const pal = COLORS.filter((_, i) => i !== cfg.color);
   for (let i = 1; i < 6; i++) {
-    const e = makeEntity(STYLES[i % STYLES.length], pal[i % pal.length], false, i);
+    const e = makeEntity(AI_STYLES[i % AI_STYLES.length], pal[i % pal.length], false, i);
     e.ai.skill = 0.9 + i * 0.022; e.ai.vmax = (CAR_TUNING[e.style].vmax - 2) * e.ai.skill;
     cars.push(e);
   }
